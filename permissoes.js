@@ -11,7 +11,7 @@
  * CHAVES (use as que quiser, misturando seções e ações):
  *   Seções:  geral | contrato | cliente | conexao | financeiro |
  *            atendimento | os | tickets | historicos | negociacoes |
- *            servicos | comodatos | produtos | tvsva
+ *            servicos | comodatos | produtos | tvsva | assinaturas (v1.14.0)
  *   Ações:   copiar-tudo | desbloquear | desconectar | reboot-onu |
  *            agendar | enviar-email | boleto | roteador | potencia-onu
  */
@@ -28,6 +28,7 @@
     atendimento: ['os-ab', 'os-en', 'tickets'], os: ['os-ab', 'os-en'], tickets: ['tickets'],
     historicos: ['hist-contrato', 'negociacoes'], negociacoes: ['negociacoes'],
     sz: ['histsz'],
+    assinaturas: ['assinaturas'], // v1.14.0 — o card só é criado se a sessão permitir (popup.js podeAssinaturas)
     servicos: ['comodatos', 'produtos-contrato', 'tv-sva'],
     comodatos: ['comodatos'], produtos: ['produtos-contrato'], tvsva: ['tv-sva']
   };
@@ -36,7 +37,7 @@
     'contrato': 'geral', 'cliente': 'geral', 'logins': 'conexao',
     'fin': 'financas', 'fin-ajustes': 'financas',
     'os-ab': 'atendimento', 'os-en': 'atendimento', 'tickets': 'atendimento',
-    'hist-contrato': 'historicos', 'negociacoes': 'historicos', 'histsz': 'sz',
+    'hist-contrato': 'historicos', 'negociacoes': 'historicos', 'histsz': 'sz', 'assinaturas': 'geral',
     'comodatos': 'servicos', 'produtos-contrato': 'servicos', 'tv-sva': 'servicos'
   };
   // Mapa de chave de ação -> data-action real (aliases amigáveis)
@@ -103,6 +104,8 @@
     // Cards liberados (a partir das chaves)
     const allow = new Set();
     set.forEach(k => { if (CARDS[k]) CARDS[k].forEach(id => allow.add(id)); });
+    // v1.14.0 — Assinaturas segue a sessão assinada (p '*'/'assinaturas' ou sup), igual ao portão do n8n
+    try { if (typeof window.podeAssinaturas === 'function' && window.podeAssinaturas()) allow.add('assinaturas'); } catch (e) {}
 
     // Esconde via classe !important (o trocarAba do popup.js não sobrescreve)
     const tabTemCard = {};

@@ -12,6 +12,9 @@ const WEBHOOK_OZMAP_MAPA = 'https://carajasnet-n8n.bwadmr.easypanel.host/webhook
 const WEBHOOK_OZMAP_CRIAR = 'https://carajasnet-n8n.bwadmr.easypanel.host/webhook/ixc-ozmap-criar'; // criar/apagar no OZmap (Fase 3, escrita)
 const OZMAP_CRIAR_LOGIN_TESTE = '9441'; // nesta fase, criação liberada só p/ este login de teste
 const WEBHOOK_HISTSZ   = 'https://carajasnet-n8n.bwadmr.easypanel.host/webhook/ixc-histsz'; // histórico SZ Chat (Supabase via n8n)
+// v1.14.0 — bloco Assinaturas (SignuDoc) pelo fluxo n8n "ixc-assinaturas". Mesmo padrão da 1.13:
+// POST JSON → sessao-fetch.js acrescenta `sessao`; sem token IXC e sem usar_token_master.
+const WEBHOOK_ASSINATURAS = 'https://carajasnet-n8n.bwadmr.easypanel.host/webhook/ixc-assinaturas';
 const WEBHOOK_CHECKLIST = 'https://carajasnet-n8n.bwadmr.easypanel.host/webhook/checklist-acao'; // Checklists pre-operacionais (fluxo isolado — n8n de producao)
 
 // ── Toggle de token (v1.6) ──
@@ -812,6 +815,7 @@ async function triggerLazyByCardId(cardId) {
     if (tipo === 'historico')   await carregarHistoricoContrato(lazy);
     if (tipo === 'negociacoes') await carregarNegociacoes(lazy);
     if (tipo === 'histsz')      await carregarHistSZ(lazy);
+    if (tipo === 'assinaturas') await carregarAssinaturas(lazy);
     if (tipo === 'produtos')    await carregarProdutos(lazy);
     if (tipo === 'tvsva')       await carregarTVSVA(lazy);
   } catch(e) {
@@ -1230,6 +1234,7 @@ const CARD_TAB = {
   'hist-contrato':    'historicos',
   'negociacoes':      'historicos',
   'histsz':           'sz',
+  'assinaturas':      'geral',
   'comodatos':        'servicos',
   'produtos-contrato':'servicos',
   'tv-sva':           'servicos'
@@ -1458,6 +1463,12 @@ function render(d) {
   const wa=cl.whatsapp||cl.celular;
 
   elRes.innerHTML += card('cliente','Cliente — '+cl.nome, [], clHtml, true);
+
+  // ── ASSINATURAS (v1.14.0) — só aparece com permissão 'assinaturas' (ou '*') ou supervisor, lidos da sessão assinada ──
+  if (podeAssinaturas()) {
+    elRes.innerHTML += card('assinaturas','✍️ Assinaturas (SignuDoc)',[],
+      `<div id="assin-content"><div class="lazy-load" data-load="assinaturas">✍️ Clique para ver documentos pendentes de assinatura</div></div>`, false);
+  }
 
   // ── LOGINS ──
   let logHtml = d.logins.length===0?'<div class="empty">Nenhum login</div>':'';
@@ -1802,6 +1813,7 @@ document.addEventListener('click', async e => {
     if (tipo==='historico')   await carregarHistoricoContrato(lazy);
     if (tipo==='negociacoes') await carregarNegociacoes(lazy);
     if (tipo==='histsz')      await carregarHistSZ(lazy);
+    if (tipo==='assinaturas') await carregarAssinaturas(lazy);
     if (tipo==='produtos')    await carregarProdutos(lazy);
     if (tipo==='tvsva')       await carregarTVSVA(lazy);
   } catch(e) {
@@ -1810,6 +1822,93 @@ document.addEventListener('click', async e => {
     if (card) card.dataset.loaded = 'false';
   }
 });
+
+// ── v1.14.0 — Assinaturas (SignuDoc) ──────────────────────────────────────
+// A extensão/PWA só fala com o n8n (webhook ixc-assinaturas). O n8n confere a sessão assinada
+// (portão do Lote 3: permissão 'assinaturas'/'*' ou supervisor), o dono do contrato e chama o
+// SignuDoc com HMAC. Nada de token IXC nem token mestre aqui: o sessao-fetch.js injeta `sessao`.
+function _sessaoClaims() {
+  try {
+    const jwt = sessaoAtual && sessaoAtual.sessao;
+    if (!jwt || typeof jwt !== 'string') return null;
+    const b64 = jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const txt = decodeURIComponent(Array.from(atob(b64 + '==='.slice((b64.length + 3) % 4)), c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join(''));
+    return JSON.parse(txt);
+  } catch (e) { return null; }
+}
+// Mesma regra do portão do servidor (a tela só espelha; quem decide é o n8n).
+function podeAssinaturas() {
+  const c = _sessaoClaims();
+  if (!c) return false;                 // sessão sem JWT/sem claims → não mostra
+  if (c.sup === true) return true;
+  if (c.p === '*') return true;
+  return Array.isArray(c.p) && c.p.includes('assinaturas');
+}
+window.podeAssinaturas = podeAssinaturas;
+
+const _asEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const AS_MOTIVOS = [['cliente_nao_atendeu','Cliente não atendeu / não abriu'],['numero_errado','Número errado (corrigido no IXC)'],['cliente_desistiu','Cliente desistiu e voltou'],['dados_corrigidos','Dados do contrato corrigidos'],['outro','Outro (escreva)']];
+const AS_STATUS = { nao_enviado:['Não enviado','cinza'], enviado:['Enviado','amarelo'], visualizado:['Cliente abriu','amarelo'], assinado:['Assinado','verde'], devolvido_ao_ixc:['Assinado e no IXC','verde'], recusado:['Recusado','vermelho'], cancelado:['Cancelado','vermelho'], vencido:['Link expirou','vermelho'], erro:['Erro no envio','vermelho'] };
+function _asDur(seg) { const d = Math.floor(seg/86400), h = Math.floor(seg%86400/3600), m = Math.floor(seg%3600/60); return d ? `${d} dia${d>1?'s':''}${h?` ${h} h`:''}` : h ? `${h} h${m?` ${m} min`:''}` : `${Math.max(m,1)} min`; }
+function _asPrazo(exp) { if (!exp) return ''; const dif = exp - Math.floor(Date.now()/1000); return dif <= 0 ? `expirou há ${_asDur(-dif)}` : `expira em ${_asDur(dif)}`; }
+async function _asChamar(acao, extra = {}) {
+  const contrato_id = String(dadosAtual?.contrato?.id || dadosAtual?.contrato_id || '');
+  // Só os dados do pedido: a sessão (quem é, permissões) vai no `sessao` injetado pelo sessao-fetch.js.
+  const r = await fetch(WEBHOOK_ASSINATURAS, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ acao, contrato_id, ...extra }) });
+  const txt = await r.text(); let j = {}; try { j = txt ? JSON.parse(txt) : {}; } catch { j = { ok: false, erro: 'Resposta inválida do servidor' }; }
+  if (typeof j === 'string') { try { j = JSON.parse(j); } catch { j = { ok: false, erro: j }; } }
+  if (j.sessao_invalida) throw new Error('Sem permissão ou sessão vencida. Faça login novamente.');
+  if (j.sem_permissao) throw new Error(j.erro || 'Só o vendedor do contrato ou um supervisor pode enviar.');
+  if (j.ok === false || !r.ok) throw new Error(j.erro || `Servidor respondeu ${r.status}`);
+  return j;
+}
+async function carregarAssinaturas(el) {
+  const box = document.getElementById('assin-content') || el?.parentElement;
+  if (!box) return;
+  if (!podeAssinaturas()) { box.innerHTML = '<div class="empty">Sem permissão para Assinaturas.</div>'; return; }
+  box.innerHTML = '<div class="empty">⏳ Consultando o IXC e o SignuDoc...</div>';
+  let previa, status, hist;
+  try { [previa, status, hist] = await Promise.all([_asChamar('previa'), _asChamar('status'), _asChamar('historico')]); }
+  catch (e) { box.innerHTML = `<div class="empty">❌ ${_asEsc(e.message)}</div>`; return; }
+  const it = (status.itens || [])[0] || {};
+  const docSt = (s, rot) => { if (!s || s.status === 'nao_enviado') return ''; const [t, c] = AS_STATUS[s.status] || [s.status, 'cinza']; const pz = ['enviado','visualizado','vencido'].includes(s.status) ? _asPrazo(s.expiraEm) : '';
+    const aberto = s.status === 'enviado' || s.status === 'visualizado';
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0"><div><b>${rot}:</b> ${badge(_asEsc(t), c)} ${pz ? `<span style="font-size:12px;opacity:.85">${_asEsc(pz)}</span>` : ''}</div>${aberto ? `<button class="btn-sm btn-blue as-lembrete" data-doc="${rot === 'Contrato' ? 'contrato' : 'termo'}">🔁 Reenviar link</button>` : ''}</div>`; };
+  const docs = previa.documentos || [];
+  const temContrato = docs.some(d => d.tipo === 'contrato');
+  const alvo = temContrato ? it.contratoDoc : it.termos;
+  const abertoAlvo = alvo && (alvo.status === 'enviado' || alvo.status === 'visualizado');
+  const pode = (temContrato ? previa.podeGerarEEnviar : previa.podeEnviarTermo) && !abertoAlvo;
+  const exige = !!alvo?.exigeMotivo;
+  box.innerHTML = `
+    <div style="font-size:13px;line-height:1.5">
+      <div>👤 <b>${_asEsc(previa.nome)}</b> · 📱 ${previa.celular ? _asEsc(previa.celular) : '<span style="color:var(--r)">sem celular válido</span>'}</div>
+      <div style="margin-top:6px"><b>Pendentes (IXC agora):</b> ${docs.length ? docs.map(d => badge(_asEsc(d.titulo), 'amarelo')).join(' ') : 'nenhum'}</div>
+      ${(previa.avisos || []).map(a => `<div style="margin-top:6px;color:var(--y)">⚠️ ${_asEsc(a)}</div>`).join('')}
+      ${docSt(it.contratoDoc, 'Contrato')}${docSt(it.termos, 'Termos')}
+      ${pode && exige ? `<div style="margin-top:8px;border:1px solid var(--r3);border-radius:8px;padding:8px"><b style="color:var(--r)">O envio anterior ${alvo.status === 'vencido' ? 'expirou' : 'foi cancelado'}: motivo do novo envio</b>
+        <select id="as-motivo" style="width:100%;min-height:36px;margin-top:6px"><option value="">— escolha —</option>${AS_MOTIVOS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+        <input id="as-motivo-txt" maxlength="500" placeholder="Se “Outro”, descreva" style="width:100%;min-height:36px;margin-top:6px;display:none"></div>` : ''}
+      ${pode ? `<button class="btn-sm btn-green" id="as-enviar" style="margin-top:10px;width:100%;min-height:40px">✍️ Enviar para assinatura${temContrato ? (docs.length > 1 ? ' (contrato + termos)' : ' (contrato)') : ' (termo)'}</button>` : ''}
+      <details style="margin-top:10px"><summary>Histórico de envios (${(hist.envios || []).length})</summary>
+        ${(hist.envios || []).map(e => `<div style="font-size:12px;margin:4px 0">• ${e.documento === 'contrato' ? 'Contrato' : 'Termos'} · ${_asEsc(e.situacao)} · ${new Date(e.criadoEm * 1000).toLocaleString('pt-BR')}${e.motivoCancelamento ? ` (${_asEsc(e.motivoCancelamento)})` : ''}</div>`).join('')}
+        ${(hist.reenvios || []).map(r => `<div style="font-size:12px;margin:4px 0;opacity:.85">↻ reenvio por ${_asEsc(r.por)} · ${_asEsc((AS_MOTIVOS.find(m => m[0] === r.motivo) || [0, r.motivo])[1])}${r.motivoTexto ? ` — ${_asEsc(r.motivoTexto)}` : ''}</div>`).join('')}
+      </details>
+    </div>`;
+  const sel = document.getElementById('as-motivo'); const txt = document.getElementById('as-motivo-txt');
+  if (sel) sel.addEventListener('change', () => { txt.style.display = sel.value === 'outro' ? '' : 'none'; });
+  box.querySelectorAll('.as-lembrete').forEach(b => b.addEventListener('click', () => confirmar('Reenviar link', `Reenviar o MESMO link para ${_asEsc(previa.celular || 'o cliente')}?`, async () => {
+    try { await _asChamar('lembrete', { documento: b.dataset.doc }); toast('Link reenviado', 'ok'); carregarAssinaturas(el); } catch (e) { toast(e.message, 'err'); } })));
+  const btn = document.getElementById('as-enviar');
+  if (btn) btn.addEventListener('click', () => {
+    const motivo = sel?.value || undefined; const motivoTexto = txt?.value?.trim() || undefined;
+    if (exige && (!motivo || (motivo === 'outro' && (!motivoTexto || motivoTexto.length < 3)))) { toast('Escolha o motivo do novo envio', 'err'); return; }
+    confirmar('Enviar para assinatura', `${_asEsc(previa.nome)} · ${_asEsc(previa.celular)}<br>Vai: ${_asEsc(docs.map(d => d.titulo).join(', '))}<br>Confirma o envio pelo WhatsApp?`, async () => {
+      try { const r = await _asChamar(temContrato ? 'enviar' : 'termos', { motivo, motivoTexto }); toast(r.simulado ? 'Simulação: nada foi enviado' : r.existente ? 'Já havia envio aberto' : 'Enviado ao cliente', 'ok'); carregarAssinaturas(el); }
+      catch (e) { toast(e.message, 'err'); } });
+  });
+}
 
 async function carregarTickets(el) {
   const cl = dadosAtual.cliente;
