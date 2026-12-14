@@ -3787,6 +3787,16 @@ document.getElementById('btn-logout').addEventListener('click', () => {
 
   // ---- Seletor de tipo ---------------------------------------------------
   const CKL_DISPONIVEL = new Set(['veiculo','moto']);  // só veículo (carro) e moto acessíveis; os demais ficam indisponíveis (cinza)
+  const normPlaca = s => String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  // Pendente GLOBAL (qualquer técnico) de uma placa/identificação; null se nenhum ou offline.
+  async function pendentePorPlaca(placa){
+    const np=normPlaca(placa); if(!np) return null;
+    try{
+      const r=await fetch(WEBHOOK_CHECKLIST,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ acao:'listar', status:'pendente', limit:200 })}).then(x=>x.json());
+      const rows=(r&&r.ok&&r.checklists)||[];
+      return rows.find(x=>normPlaca(x.identificacao)===np)||null;
+    }catch(e){ return null; }  // offline/sem backend: não bloqueia
+  }
   function abrirSeletor(){
     const cards = Object.keys(CKL).map(tp=>{
       const d=CKL[tp];
@@ -3809,24 +3819,15 @@ document.getElementById('btn-logout').addEventListener('click', () => {
       +'<div style="font-size:11px;color:var(--tx2);margin-bottom:12px">Selecione o checklist pré-operacional a preencher. Cada um é registrado separadamente.</div>'
       +cards, 420);
     ov.querySelector('[data-x]').onclick=()=>ov.remove();
-    // Pendentes de QUALQUER dia: um pendente não finalizado bloqueia abrir um novo do mesmo tipo.
-    const pendPromise=(async()=>{
+    ov.querySelectorAll('.ckl-card').forEach(b=>b.onclick=()=>{ ov.remove(); abrirForm(b.getAttribute('data-tp')); });
+    // Atalho: pendentes do próprio técnico (qualquer dia) listados no topo pra finalizar.
+    // A TRAVA de verdade (um pendente por placa, global) é no formulário/envio (pendentePorPlaca).
+    (async()=>{
       try{ const q={ acao:'listar', status:'pendente', limit:50 }; const tid=tecId(); if(tid) q.tecnico_id=tid;
         const r=await fetch(WEBHOOK_CHECKLIST,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(x=>x.json());
-        return (r&&r.ok&&r.checklists)||[];
-      }catch(e){ return []; }  // offline/sem backend: não bloqueia
+        renderPendentes(ov, (r&&r.ok&&r.checklists)||[]);
+      }catch(e){ /* offline: sem lista */ }
     })();
-    ov.querySelectorAll('.ckl-card').forEach(b=>b.onclick=async()=>{
-      const tp=b.getAttribute('data-tp');
-      const pend=await pendPromise;
-      if(pend.some(p=>p.tipo===tp)){ say('Você tem um checklist de '+((CKL[tp]&&CKL[tp].titulo)||tp)+' pendente. Finalize-o antes de abrir um novo.','err'); return; }
-      ov.remove(); abrirForm(tp);
-    });
-    pendPromise.then(rows=>{
-      renderPendentes(ov, rows);
-      const tipos=new Set(rows.map(r=>r.tipo));  // dica visual: esmaece o card bloqueado
-      ov.querySelectorAll('.ckl-card').forEach(b=>{ if(tipos.has(b.getAttribute('data-tp'))) b.style.opacity='.5'; });
-    });
   }
 
   // ---- Pendentes (qualquer dia) — finalizar antes de abrir um novo --------
@@ -3987,6 +3988,23 @@ document.getElementById('btn-logout').addEventListener('click', () => {
     ov.querySelector('[data-cancel]').onclick=()=>confirmClose(ov);
     // header inputs
     box.querySelectorAll('[data-hk]').forEach(inp=>inp.oninput=()=>{ S.header[inp.getAttribute('data-hk')]=inp.value; });
+    // aviso antecipado: pendente por placa (trava global por veículo)
+    if(d.finalizaKm){
+      const pin=box.querySelector('[data-hk="'+d.ident+'"]');
+      if(pin) pin.addEventListener('blur', async ()=>{
+        const placa=String(pin.value||'').trim();
+        let av=box.querySelector('#ckl-placa-aviso');
+        if(!placa){ if(av) av.remove(); return; }
+        const pend=await pendentePorPlaca(placa);
+        if(!pend){ if(av) av.remove(); return; }
+        if(!av){ av=document.createElement('div'); av.id='ckl-placa-aviso'; pin.insertAdjacentElement('afterend', av); }
+        av.style.cssText='margin-top:6px;padding:8px;border:1px solid var(--y3);background:var(--y2);border-radius:6px;font-size:12px;color:var(--tx)';
+        av.innerHTML='⚠ Já existe um checklist pendente para <strong>'+esc(placa)+'</strong>'+(pend.data_ref?(' (aberto em '+String(pend.data_ref).slice(8,10)+'/'+String(pend.data_ref).slice(5,7)+')'):'')+'. Finalize-o antes de abrir um novo.';
+        const fb=document.createElement('button'); fb.className='btn-sm btn-gray'; fb.style.cssText='margin-top:6px'; fb.textContent='✓ Finalizar o pendente';
+        fb.onclick=()=>{ ov.remove(); abrirFinalizar(pend); };
+        av.appendChild(fb);
+      });
+    }
     box.querySelector('[data-obs]').oninput=function(){ S.obs=this.value; };
     // opção sim/nao/na
     box.querySelectorAll('.ckl-opt').forEach(b=>b.onclick=function(){
@@ -4012,6 +4030,12 @@ document.getElementById('btn-logout').addEventListener('click', () => {
     // ident obrigatório
     const identCampo=(d.header.find(h=>h.req)||{}).k;
     if(identCampo && !String(S.header[identCampo]||'').trim()) return fail('Preencha: '+(d.header.find(h=>h.req).label));
+    // TRAVA global por placa: um pendente do mesmo veículo (qualquer técnico) impede abrir outro
+    if(d.finalizaKm){
+      const placaNova=String(S.header[d.ident]||'').trim();
+      const pend=await pendentePorPlaca(placaNova);
+      if(pend) return fail('Já existe um checklist pendente para '+placaNova+(pend.data_ref?(' (aberto em '+String(pend.data_ref).slice(8,10)+'/'+String(pend.data_ref).slice(5,7)+')'):'')+'. Finalize-o antes de abrir um novo.');
+    }
     // todos itens respondidos
     for(let i=1;i<=d.itens.length;i++){ if(!S.resp[i]) return fail('Responda o item '+i+' ('+d.itens[i-1].slice(0,40)+'…)'); }
     // fotos obrigatórias (>=1 por face)
