@@ -3786,9 +3786,17 @@ document.getElementById('btn-logout').addEventListener('click', () => {
   }
 
   // ---- Seletor de tipo ---------------------------------------------------
+  const CKL_DISPONIVEL = new Set(['veiculo','moto']);  // só veículo (carro) e moto acessíveis; os demais ficam indisponíveis (cinza)
   function abrirSeletor(){
     const cards = Object.keys(CKL).map(tp=>{
       const d=CKL[tp];
+      if(!CKL_DISPONIVEL.has(tp)){  // indisponível — card em cinza, não clicável
+        return '<div class="ckl-card-off" style="display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:var(--bg3);border:1px solid var(--b);border-radius:9px;padding:13px;margin-bottom:8px;opacity:.45;cursor:not-allowed;color:var(--tx2)">'
+          +'<span style="font-size:26px;line-height:1;filter:grayscale(1)">'+d.icone+'</span>'
+          +'<span style="flex:1"><span style="display:block;font-weight:700;font-size:14px">'+esc(d.titulo)+'</span>'
+          +'<span style="font-size:11px">Indisponível no momento</span></span>'
+          +'<span style="font-size:15px">🔒</span></div>';
+      }
       return '<button class="ckl-card" data-tp="'+tp+'" style="display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:var(--bg3);border:1px solid var(--b);border-radius:9px;padding:13px;margin-bottom:8px;cursor:pointer;color:var(--tx)">'
         +'<span style="font-size:26px;line-height:1">'+d.icone+'</span>'
         +'<span style="flex:1"><span style="display:block;font-weight:700;font-size:14px;color:var(--tx)">'+esc(d.titulo)+'</span>'
@@ -3801,28 +3809,38 @@ document.getElementById('btn-logout').addEventListener('click', () => {
       +'<div style="font-size:11px;color:var(--tx2);margin-bottom:12px">Selecione o checklist pré-operacional a preencher. Cada um é registrado separadamente.</div>'
       +cards, 420);
     ov.querySelector('[data-x]').onclick=()=>ov.remove();
-    ov.querySelectorAll('.ckl-card').forEach(b=>b.onclick=()=>{ ov.remove(); abrirForm(b.getAttribute('data-tp')); });
-    carregarPendentes(ov);
+    // Pendentes de QUALQUER dia: um pendente não finalizado bloqueia abrir um novo do mesmo tipo.
+    const pendPromise=(async()=>{
+      try{ const q={ acao:'listar', status:'pendente', limit:50 }; const tid=tecId(); if(tid) q.tecnico_id=tid;
+        const r=await fetch(WEBHOOK_CHECKLIST,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(x=>x.json());
+        return (r&&r.ok&&r.checklists)||[];
+      }catch(e){ return []; }  // offline/sem backend: não bloqueia
+    })();
+    ov.querySelectorAll('.ckl-card').forEach(b=>b.onclick=async()=>{
+      const tp=b.getAttribute('data-tp');
+      const pend=await pendPromise;
+      if(pend.some(p=>p.tipo===tp)){ say('Você tem um checklist de '+((CKL[tp]&&CKL[tp].titulo)||tp)+' pendente. Finalize-o antes de abrir um novo.','err'); return; }
+      ov.remove(); abrirForm(tp);
+    });
+    pendPromise.then(rows=>{
+      renderPendentes(ov, rows);
+      const tipos=new Set(rows.map(r=>r.tipo));  // dica visual: esmaece o card bloqueado
+      ov.querySelectorAll('.ckl-card').forEach(b=>{ if(tipos.has(b.getAttribute('data-tp'))) b.style.opacity='.5'; });
+    });
   }
 
-  // ---- Pendentes de hoje (abertos de manhã, aguardando finalização) ------
-  async function carregarPendentes(ov){
+  // ---- Pendentes (qualquer dia) — finalizar antes de abrir um novo --------
+  function renderPendentes(ov, rows){
     const box=ov.querySelector('#ckl-pendentes'); if(!box) return;
-    const hoje=new Date(Date.now()-3*3600*1000).toISOString().slice(0,10);
-    let rows=[];
-    try{
-      const q={ acao:'listar', data_ref:hoje, status:'pendente' }; const tid=tecId(); if(tid) q.tecnico_id=tid;
-      const r=await fetch(WEBHOOK_CHECKLIST,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(x=>x.json());
-      rows=(r&&r.ok&&r.checklists)||[];
-    }catch(e){ return; } // offline/sem backend: some seção
-    if(!rows.length){ box.innerHTML=''; return; }
-    box.innerHTML='<div style="font-size:12px;font-weight:700;color:var(--y);margin-bottom:6px">⏳ Pendentes de hoje — finalizar no fim do dia</div>'
+    if(!rows||!rows.length){ box.innerHTML=''; return; }
+    const dmy=s=>String(s||'').slice(8,10)+'/'+String(s||'').slice(5,7);
+    box.innerHTML='<div style="font-size:12px;font-weight:700;color:var(--y);margin-bottom:6px">⏳ Pendentes — finalize antes de abrir um novo</div>'
       + rows.map(row=>{
           const d=CKL[row.tipo]||{}; const idlbl=row.identificacao?(' · '+esc(row.identificacao)):'';
           return '<button class="ckl-fin" data-fin="'+row.id+'" style="display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--y2);border:1px solid var(--y3);border-radius:9px;padding:11px;margin-bottom:8px;cursor:pointer;color:var(--tx)">'
             +'<span style="font-size:20px">'+(d.icone||'📋')+'</span>'
             +'<span style="flex:1"><span style="display:block;font-weight:700;font-size:13px">'+esc(d.titulo||row.tipo)+idlbl+'</span>'
-            +'<span style="font-size:11px;color:var(--y)">aberto hoje · toque para finalizar</span></span>'
+            +'<span style="font-size:11px;color:var(--y)">aberto em '+dmy(row.data_ref)+' · toque para finalizar</span></span>'
             +'<span style="color:var(--y);font-size:16px">✓</span></button>';
         }).join('')
       + '<div style="border-top:1px solid var(--b);margin:4px 0 12px"></div>';
@@ -3848,7 +3866,7 @@ document.getElementById('btn-logout').addEventListener('click', () => {
         +'<div style="flex:1"><label style="display:block;font-size:12px;color:var(--tx);font-weight:600;margin-bottom:2px">Hora final</label><input id="fin-hora" type="time" style="width:100%;padding:9px;border:1px solid var(--b2);border-radius:6px;background:var(--bg);color:var(--tx)"></div></div>';
     const ov=overlay(
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><span style="font-size:22px">'+(d.icone||'📋')+'</span><h3 style="font-family:var(--font-head);font-size:16px;color:var(--acc);flex:1">Finalizar — '+esc(d.titulo||row.tipo)+'</h3><button class="btn-sm btn-gray" data-x>✕</button></div>'
-      +'<div style="font-size:11px;color:var(--tx2);margin-bottom:10px">'+(row.identificacao?('Identificação: <strong>'+esc(row.identificacao)+'</strong> · '):'')+'Aberto hoje. Informe o fechamento do dia.</div>'
+      +'<div style="font-size:11px;color:var(--tx2);margin-bottom:10px">'+(row.identificacao?('Identificação: <strong>'+esc(row.identificacao)+'</strong> · '):'')+'Informe o fechamento do checklist.</div>'
       + campos
       + fotosEntrega
       +'<label style="display:block;font-size:12px;color:var(--tx);font-weight:600;margin:10px 0 2px">Observações finais</label>'
