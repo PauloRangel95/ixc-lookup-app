@@ -163,11 +163,24 @@ function mostrarLogin() {
   setState('none');
 }
 
+// v1.14 — OLT Cloud centralizado: conta única gerida no proxy n8n.
+// O técnico não configura mais credenciais de OLT; o proxy ignora o que o app
+// envia no corpo e autentica com a conta padrão. Semeamos uma sessão fixa só
+// para o fluxo existente (refresh/login) continuar disparando as chamadas.
+async function garantirOLTContaUnica() {
+  const s = await new Promise(r=>chrome.storage.local.get(['olt_sessao'],d=>r(d.olt_sessao||null)));
+  if (!s || !s.conta_unica) {
+    await new Promise(r=>chrome.storage.local.set({olt_sessao:{conta_unica:true,username:'conta-unica',access:'proxy',refresh:'proxy'}},r));
+  }
+}
+
 async function mostrarApp(sessao) {
   elLogin.style.display = 'none';
   elBusca.style.display = '';
   elSessao.style.display = '';
   elSessNome.textContent = sessao.usuario_nome;
+  // v1.14 — garante a sessão da conta única de OLT antes de atualizar o botão
+  await garantirOLTContaUnica();
   // Atualizar botão OLT com status de configuração
   const oltSessao = await new Promise(r=>chrome.storage.local.get(['olt_sessao'],d=>r(d.olt_sessao||null)));
   const btnOlt = document.getElementById('btn-olt-config');
@@ -233,13 +246,7 @@ elBtnLogin.addEventListener('click', async () => {
     sessaoAtual = sessao;
     await Logger.registrarLog(sessao, 'LOGIN', {});
     mostrarApp(sessao);
-    // Verificar se OLT Cloud está configurado — se não, sugerir
-    const oltSessao = await new Promise(r=>chrome.storage.local.get(['olt_sessao'],d=>r(d.olt_sessao||null)));
-    if (!oltSessao) {
-      setTimeout(()=>{
-        document.getElementById('olt-config-modal').style.display='flex';
-      }, 800);
-    }
+    // v1.14 — OLT Cloud centralizado no proxy n8n; não há mais configuração por técnico.
   } catch(e) { elLoginErr.textContent = e.message||'Erro ao fazer login.'; elLoginErr.style.display='block'; }
   finally { elBtnLogin.disabled=false; elBtnLogin.textContent='Entrar'; }
 });
